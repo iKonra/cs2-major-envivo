@@ -1,0 +1,26 @@
+# Robot en vivo: lee 1xBet + bo3.gg cada 12 s durante los partidos y lo manda a la página (canal ntfy).
+# Arranca solo antes de cada tanda de partidos (horas en UTC; Argentina = UTC-3) y también a mano desde Actions.
+name: en vivo
+on:
+  schedule:
+    - cron: "35 3 * * *"    # 00:35 ART -> cubre hasta ~06:20 ART
+    - cron: "15 9 * * *"    # 06:15 ART -> cubre hasta ~12:00 ART
+    - cron: "55 14 * * *"   # 11:55 ART -> cubre la tarde (playoffs)
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutos que corre"
+        default: "345"
+concurrency:
+  group: en-vivo
+  cancel-in-progress: false
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leer y transmitir
+        run: python3 relay.py
+        env:
+          MINUTES: ${{ inputs.minutes || '345' }}
