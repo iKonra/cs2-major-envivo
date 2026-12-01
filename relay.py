@@ -3,6 +3,7 @@ y lo publica en un canal de ntfy.sh que la página escucha. Corre en GitHub Acti
 
   python relay.py                 # corre hasta MINUTES minutos
   python relay.py --once          # una lectura, la imprime y sale
+  python relay.py --siempre       # 24/7 (VPS): cada 12 s si hay partidos en vivo o por empezar, cada 2 min si no
 """
 import argparse, json, os, sys, time, urllib.request
 
@@ -39,7 +40,7 @@ def read_1xbet(out):
     for e in pre:
         g1, g2 = odds(e)
         if e.get("O1") and e.get("O2") and g1 and g2:
-            out["pre"].append({"o1": e["O1"], "o2": e["O2"], "g1": g1, "g2": g2})
+            out["pre"].append({"o1": e["O1"], "o2": e["O2"], "g1": g1, "g2": g2, "s": e.get("S")})
 
 
 def read_bo3(out):
@@ -86,18 +87,32 @@ def push(data):
     return len(body)
 
 
+def active(d, now):
+    """Live Major match, a tier-S game on bo3.gg, or a Major match starting within 40 min / started under 4 h ago."""
+    if d["live"] or d["eco"]: return True
+    return any(p.get("s") and -40 * 60 < now - p["s"] < 4 * 3600 for p in d["pre"])
+
+
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--once", action="store_true"); ap.add_argument("--minutes", type=float, default=float(os.environ.get("MINUTES", 345)))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true"); ap.add_argument("--siempre", action="store_true")
+    ap.add_argument("--minutes", type=float, default=float(os.environ.get("MINUTES", 345)))
     a = ap.parse_args(); sys.stdout.reconfigure(encoding="utf-8")
     if a.once:
         print(json.dumps(read(), ensure_ascii=False)[:3000]); sys.exit()
-    end, last, last_push = time.time() + a.minutes * 60, None, 0
+    end = float("inf") if a.siempre else time.time() + a.minutes * 60
+    last, last_push, was = None, 0, None
+    print(f"robot en vivo -> https://ntfy.sh/{TOPIC} ({'24/7' if a.siempre else f'{a.minutes:.0f} min'})", flush=True)
     while time.time() < end:
-        d = read(); key = json.dumps({k: d[k] for k in ("live", "pre", "eco")}, sort_keys=True)
-        if key != last or time.time() - last_push > 60:   # push on change, and a heartbeat every minute
+        t0 = time.time()
+        d = read(); on = active(d, t0)
+        if on != was: print(time.strftime("%Y-%m-%d %H:%M:%S"), "MODO", "EN VIVO (cada 12 s)" if on else "ESPERA (cada 2 min)", flush=True); was = on
+        key = json.dumps({k: d[k] for k in ("live", "pre", "eco")}, sort_keys=True)
+        beat = 60 if on else 600                         # heartbeat: 1 min live, 10 min idle
+        if key != last or t0 - last_push > beat:
             try:
                 n = push(d); last, last_push = key, time.time()
-                print(time.strftime("%H:%M:%S"), f'push {n}B live={len(d["live"])} eco={len(d["eco"])} err={d["error"]}', flush=True)
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), f'push {n}B live={len(d["live"])} eco={len(d["eco"])} err={d["error"]}', flush=True)
             except Exception as ex:
                 print("push error", ex, flush=True)
-        time.sleep(EVERY)
+        time.sleep(max(1, (EVERY if on else 120) - (time.time() - t0)))
