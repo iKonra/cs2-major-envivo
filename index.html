@@ -477,7 +477,8 @@ const VPS_LIVE = "https://refs.tricapi.com/cs2/live.json";   // the robot's own 
 async function fetchVps() {
   if (!VPS_LIVE) return null;
   try {
-    const r = await fetch(VPS_LIVE, { cache: "no-store" }); if (!r.ok) return null;
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch(VPS_LIVE, { cache: "no-store", signal: ctl.signal }).finally(() => clearTimeout(t)); if (!r.ok) return null;
     const j = await r.json(); return j && j.at && Date.now() / 1000 - j.at < 900 ? j : null;
   } catch { return null; }
 }
@@ -544,7 +545,7 @@ async function fetchRelay() {
 function useFeed() {
   const [st, setSt] = useState({ on: false, busy: false, live: {}, pre: {}, eco: {}, at: 0, err: null, mcp: undefined, src: null });
   const [url, setUrlS] = useState(store.get(FEED_URL_KEY, DEFAULT_URL));
-  const mcpRef = useRef(null), track = useRef({}), src = useRef(null), stream = useRef(null);
+  const mcpRef = useRef(null), track = useRef({}), src = useRef(null), stream = useRef(null), failVps = useRef(0);
   const applyRelay = (j, from = "relay") => {
     const p = normFeed(j);
     setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: p.pre, eco: p.eco, sched: p.sched, at: from === "cloud" || from === "vps" ? p.at : Date.now(), idle: !!j.idle,
@@ -560,7 +561,7 @@ function useFeed() {
       if (v) { src.current = "vps"; applyRelay(v, "vps"); return; }
       const c = await ntfyLatest(); if (!ok || !c) return;
       src.current = "cloud"; applyRelay(c, "cloud");
-      close = ntfyStream(d => applyRelay(d, "cloud")); stream.current = close;
+      close = ntfyStream(d => { if (src.current !== "vps") applyRelay(d, "cloud"); }); stream.current = close;
     })();
     (async () => { const m = window.claude && window.claude.use ? await window.claude.use("mcp") : null; if (!ok) return; mcpRef.current = m; setSt(s => ({ ...s, mcp: !!m })); })();
     return () => { ok = false; close(); };
@@ -585,8 +586,12 @@ function useFeed() {
   };
   const read = async force => {
     setSt(s => ({ ...s, busy: true }));
-    if (src.current === "vps") { const v = await fetchVps(); if (v) { applyRelay(v, "vps"); return; } src.current = "cloud"; }
-    if (src.current === "cloud") { const c = await ntfyLatest(); if (c) { applyRelay(c, "cloud"); return; } }
+    if (src.current === "vps" || src.current === "cloud") {   // the VPS file always first: one failed request must not leave the page stuck on ntfy (rate-limited)
+      const v = await fetchVps(); if (v) { src.current = "vps"; failVps.current = 0; applyRelay(v, "vps"); return; }
+      if (src.current === "vps" && ++failVps.current < 4) { setSt(s => ({ ...s, busy: false })); return; }   // a hiccup: keep the last data, retry in 5 s
+      const c = await ntfyLatest("3m"); if (c && c.at) { applyRelay(c, "cloud"); return; }
+      setSt(s => ({ ...s, busy: false })); return;
+    }
     if (src.current !== "mcp") { const j = await fetchRelay(); if (j) { src.current = "relay"; applyRelay(j); return; } }
     if (mcpRef.current) {
       try { src.current = "mcp"; await readMcp(force); }
