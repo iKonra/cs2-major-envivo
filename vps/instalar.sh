@@ -51,7 +51,9 @@ RestartSec=10
 # si 1xBet cambia de dominio, cambialo acá y corré: systemctl restart $SVC
 Environment=XBET_DOMAIN=1xlite-05462.com
 Environment=OUT_FILE=$WEB/live.json
+Environment=DB_FILE=/var/lib/$SVC/hist.db
 ReadWritePaths=$WEB
+StateDirectory=$SVC
 MemoryMax=80M
 CPUQuota=20%
 NoNewPrivileges=true
@@ -102,4 +104,5 @@ echo "2) Listo. Quedó corriendo y arranca solo si se reinicia el servidor."
 echo "   Ver qué hace:   journalctl -u $SVC -f"
 echo "   Reiniciar:      systemctl restart $SVC"
 echo "   Desinstalar:    sudo bash $0 desinstalar"
+echo "   Historial:      /var/lib/$SVC/hist.db (sqlite: tablas live, pre, eco)"
 if [ -f "$WEB/live.json" ]; then echo "   Archivo en vivo: $WEB/live.json ($(stat -c %s "$WEB/live.json") bytes)"; fi
