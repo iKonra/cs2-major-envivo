@@ -451,17 +451,25 @@ const FEED_URL_KEY = "xbetUrl";
 const DEFAULT_URL = "https://1xlite-05462.com/es/esports/real/cs-2/live";
 const RELAY_PORT = "8777";
 const NTFY = "https://ntfy.sh/cs2major-ad60f8d56c7696d8";      // channel the GitHub robot publishes to
-async function ntfyLatest() {
+async function ntfyLatest(since = "30m") {
   try {
-    const r = await fetch(NTFY + "/json?poll=1&since=30m", { cache: "no-store" }); if (!r.ok) return null;
+    const r = await fetch(NTFY + "/json?poll=1&since=" + since, { cache: "no-store" }); if (!r.ok) return null;
     const msgs = (await r.text()).trim().split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(x => x.event === "message");
     return msgs.length ? JSON.parse(msgs[msgs.length - 1].message) : { at: 0, live: [], pre: [], eco: [], idle: true };
   } catch { return null; }
 }
-function ntfyStream(onData) {
-  let es; try { es = new EventSource(NTFY + "/sse"); } catch { return () => {}; }
-  es.onmessage = e => { try { const x = JSON.parse(e.data); if (x.event === "message") onData(JSON.parse(x.message)); } catch {} };
-  return () => es.close();
+function ntfyStream(onData) {                       // reconnects by itself if the connection drops (phone asleep, wifi change)
+  let es = null, dead = false, timer = 0;
+  const open = () => {
+    if (dead) return; if (es) es.close();
+    try { es = new EventSource(NTFY + "/sse"); } catch { es = null; return; }
+    es.onmessage = e => { try { const x = JSON.parse(e.data); if (x.event === "message") onData(JSON.parse(x.message)); } catch {} };
+    es.onerror = () => { if (es && es.readyState === 2) { clearTimeout(timer); timer = setTimeout(open, 5000); } };
+  };
+  open();
+  const close = () => { dead = true; clearTimeout(timer); if (es) es.close(); };
+  close.reopen = open;
+  return close;
 }
 const ON_RELAY = location.protocol === "http:" && location.port === RELAY_PORT;   // page served by en_vivo.py
 const RELAY = ON_RELAY ? "" : `http://127.0.0.1:${RELAY_PORT}`;
@@ -504,10 +512,10 @@ async function fetchRelay() {
 function useFeed() {
   const [st, setSt] = useState({ on: false, busy: false, live: {}, pre: {}, eco: {}, at: 0, err: null, mcp: undefined, src: null });
   const [url, setUrlS] = useState(store.get(FEED_URL_KEY, DEFAULT_URL));
-  const mcpRef = useRef(null), track = useRef({}), src = useRef(null);
+  const mcpRef = useRef(null), track = useRef({}), src = useRef(null), stream = useRef(null);
   const applyRelay = (j, from = "relay") => {
     const p = normFeed(j);
-    setSt(s => ({ ...s, on: true, busy: false, src: from, live: p.live, pre: { ...s.pre, ...p.pre }, eco: p.eco, at: from === "cloud" ? p.at : Date.now(), idle: !!j.idle,
+    setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: { ...s.pre, ...p.pre }, eco: p.eco, at: from === "cloud" ? p.at : Date.now(), idle: !!j.idle,
       err: j.error ? "El lector está abierto pero 1xBet no respondió. Si cambió de dominio, abrilo con --dominio." : null }));
   };
   useEffect(() => {                                  // auto-start: if the local reader is running, go live with no clicks
@@ -518,7 +526,7 @@ function useFeed() {
       if (j) { src.current = "relay"; applyRelay(j); return; }
       const c = await ntfyLatest(); if (!ok || !c) return;
       src.current = "cloud"; applyRelay(c, "cloud");
-      close = ntfyStream(d => applyRelay(d, "cloud"));
+      close = ntfyStream(d => applyRelay(d, "cloud")); stream.current = close;
     })();
     (async () => { const m = window.claude && window.claude.use ? await window.claude.use("mcp") : null; if (!ok) return; mcpRef.current = m; setSt(s => ({ ...s, mcp: !!m })); })();
     return () => { ok = false; close(); };
@@ -554,7 +562,13 @@ function useFeed() {
   };
   useEffect(() => {
     if (!st.on) return;
-    if (src.current === "cloud") return;                 // the cloud channel pushes updates by itself
+    if (src.current === "cloud") {                       // pushes arrive by themselves; this is a safety net if they stop
+      const tick = async () => { const c = await ntfyLatest("3m"); if (c && c.at) applyRelay(c, "cloud"); };
+      const t = setInterval(() => { if (!document.hidden) tick(); }, 20000);
+      const vis = () => { if (!document.hidden) { tick(); if (stream.current && stream.current.reopen) stream.current.reopen(); } };
+      document.addEventListener("visibilitychange", vis); window.addEventListener("online", vis);
+      return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); window.removeEventListener("online", vis); };
+    }
     const t = setInterval(() => { if (!document.hidden) read(false); }, src.current === "relay" ? 15000 : 45000);
     return () => clearInterval(t);
   }, [st.on, st.src, url]);

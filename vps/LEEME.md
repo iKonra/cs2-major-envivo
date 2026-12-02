@@ -2,7 +2,7 @@
 
 Lee 1xBet (rondas, mapas, cuotas) y bo3.gg (economía ronda por ronda) y lo manda a la página
 https://ikonra.github.io/cs2-major-envivo/ por un canal de ntfy.sh. Corre 24/7:
-cada 12 s cuando hay partidos del Major en vivo o por empezar (40 min antes), cada 2 min si no.
+cada 8 s cuando hay partidos del Major en vivo o por empezar (40 min antes), cada 2 min si no.
 
 **Consumo:** un proceso de Python sin dependencias, unos 15 MB de RAM, casi nada de CPU,
 y unos pocos MB de red por día de partidos. Le puse un tope de 80 MB y 20 % de CPU.

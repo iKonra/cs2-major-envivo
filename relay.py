@@ -3,7 +3,7 @@ y lo publica en un canal de ntfy.sh que la página escucha. Corre en GitHub Acti
 
   python relay.py                 # corre hasta MINUTES minutos
   python relay.py --once          # una lectura, la imprime y sale
-  python relay.py --siempre       # 24/7 (VPS): cada 12 s si hay partidos en vivo o por empezar, cada 2 min si no
+  python relay.py --siempre       # 24/7 (VPS): cada 8 s si hay partidos en vivo o por empezar, cada 2 min si no
 """
 import argparse, json, os, sys, time, urllib.request
 
@@ -12,7 +12,7 @@ XB = "https://" + os.environ.get("XBET_DOMAIN", "1xlite-05462.com") + "/service-
 BO3 = "https://api.bo3.gg/api/v1"
 CHAMP = 3119415                                   # CS 2. PGL Major Singapore en 1xBet
 TOPIC = os.environ.get("NTFY_TOPIC", "cs2major-ad60f8d56c7696d8")
-EVERY = 12                                        # segundos entre lecturas
+EVERY = 8                                         # segundos entre lecturas
 
 
 def get(url, timeout=15):
@@ -106,9 +106,9 @@ if __name__ == "__main__":
     while time.time() < end:
         t0 = time.time()
         d = read(); on = active(d, t0)
-        if on != was: print(time.strftime("%Y-%m-%d %H:%M:%S"), "MODO", "EN VIVO (cada 12 s)" if on else "ESPERA (cada 2 min)", flush=True); was = on
+        if on != was: print(time.strftime("%Y-%m-%d %H:%M:%S"), "MODO", "EN VIVO (cada 8 s)" if on else "ESPERA (cada 2 min)", flush=True); was = on
         key = json.dumps({k: d[k] for k in ("live", "pre", "eco")}, sort_keys=True)
-        beat = 60 if on else 600                         # heartbeat: 1 min live, 10 min idle
+        beat = 20 if on else 600                         # heartbeat: 20 s live, 10 min idle
         if key != last or t0 - last_push > beat:
             try:
                 n = push(d); last, last_push = key, time.time()

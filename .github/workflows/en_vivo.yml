@@ -1,4 +1,4 @@
-# Robot en vivo: lee 1xBet + bo3.gg cada 12 s durante los partidos y lo manda a la página (canal ntfy).
+# Robot en vivo: lee 1xBet + bo3.gg cada 8 s durante los partidos y lo manda a la página (canal ntfy).
 # Arranca solo antes de cada tanda de partidos (horas en UTC; Argentina = UTC-3) y también a mano desde Actions.
 name: en vivo
 # El robot principal corre en la VPS (vps/LEEME.md). Esto queda de respaldo, a mano desde Actions.
