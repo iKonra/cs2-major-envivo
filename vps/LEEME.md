@@ -25,6 +25,7 @@ Si ves un error de 1xBet, puede que bloquee el país o la IP de la VPS (ver abaj
 | Ver qué está haciendo | `journalctl -u cs2-envivo -f` |
 | Reiniciar | `sudo systemctl restart cs2-envivo` |
 | Actualizar | `git pull && sudo bash vps/instalar.sh` |
+| Publicar el archivo en vivo por nginx (sin límites de ntfy) | `sudo bash vps/instalar.sh nginx /etc/nginx/sites-enabled/SITIO` |
 | Desinstalar | `sudo bash vps/instalar.sh desinstalar` |
 
 ## Si 1xBet no responde desde la VPS

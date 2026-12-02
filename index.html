@@ -458,6 +458,14 @@ async function ntfyLatest(since = "30m") {
     return msgs.length ? JSON.parse(msgs[msgs.length - 1].message) : { at: 0, live: [], pre: [], eco: [], idle: true };
   } catch { return null; }
 }
+const VPS_LIVE = "https://refs.tricapi.com/cs2/live.json";   // the robot's own file on the VPS (nginx): no message limits
+async function fetchVps() {
+  if (!VPS_LIVE) return null;
+  try {
+    const r = await fetch(VPS_LIVE, { cache: "no-store" }); if (!r.ok) return null;
+    const j = await r.json(); return j && j.at && Date.now() / 1000 - j.at < 900 ? j : null;
+  } catch { return null; }
+}
 function ntfyStream(onData) {                       // reconnects by itself if the connection drops (phone asleep, wifi change)
   let es = null, dead = false, timer = 0;
   const open = () => {
@@ -515,7 +523,7 @@ function useFeed() {
   const mcpRef = useRef(null), track = useRef({}), src = useRef(null), stream = useRef(null);
   const applyRelay = (j, from = "relay") => {
     const p = normFeed(j);
-    setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: { ...s.pre, ...p.pre }, eco: p.eco, at: from === "cloud" ? p.at : Date.now(), idle: !!j.idle,
+    setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: { ...s.pre, ...p.pre }, eco: p.eco, at: from === "cloud" || from === "vps" ? p.at : Date.now(), idle: !!j.idle,
       err: j.error ? "El lector está abierto pero 1xBet no respondió. Si cambió de dominio, abrilo con --dominio." : null }));
   };
   useEffect(() => {                                  // auto-start: if the local reader is running, go live with no clicks
@@ -524,6 +532,8 @@ function useFeed() {
     (async () => {
       const j = await fetchRelay(); if (!ok) return;
       if (j) { src.current = "relay"; applyRelay(j); return; }
+      const v = await fetchVps(); if (!ok) return;
+      if (v) { src.current = "vps"; applyRelay(v, "vps"); return; }
       const c = await ntfyLatest(); if (!ok || !c) return;
       src.current = "cloud"; applyRelay(c, "cloud");
       close = ntfyStream(d => applyRelay(d, "cloud")); stream.current = close;
@@ -551,6 +561,7 @@ function useFeed() {
   };
   const read = async force => {
     setSt(s => ({ ...s, busy: true }));
+    if (src.current === "vps") { const v = await fetchVps(); if (v) { applyRelay(v, "vps"); return; } src.current = "cloud"; }
     if (src.current === "cloud") { const c = await ntfyLatest(); if (c) { applyRelay(c, "cloud"); return; } }
     if (src.current !== "mcp") { const j = await fetchRelay(); if (j) { src.current = "relay"; applyRelay(j); return; } }
     if (mcpRef.current) {
@@ -563,13 +574,16 @@ function useFeed() {
   useEffect(() => {
     if (!st.on) return;
     if (src.current === "cloud") {                       // pushes arrive by themselves; this is a safety net if they stop
-      const tick = async () => { const c = await ntfyLatest("3m"); if (c && c.at) applyRelay(c, "cloud"); };
+      const tick = async () => {
+        const v = await fetchVps(); if (v) { src.current = "vps"; applyRelay(v, "vps"); return; }   // VPS back: switch to it
+        const c = await ntfyLatest("3m"); if (c && c.at) applyRelay(c, "cloud");
+      };
       const t = setInterval(() => { if (!document.hidden) tick(); }, 20000);
       const vis = () => { if (!document.hidden) { tick(); if (stream.current && stream.current.reopen) stream.current.reopen(); } };
       document.addEventListener("visibilitychange", vis); window.addEventListener("online", vis);
       return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); window.removeEventListener("online", vis); };
     }
-    const t = setInterval(() => { if (!document.hidden) read(false); }, src.current === "relay" ? 15000 : 45000);
+    const t = setInterval(() => { if (!document.hidden) read(false); }, src.current === "vps" ? 5000 : src.current === "relay" ? 15000 : 45000);
     return () => clearInterval(t);
   }, [st.on, st.src, url]);
   const start = () => { setSt(s => ({ ...s, on: true })); read(true); };
@@ -708,7 +722,7 @@ function FeedBar({ feed, now }) {
   return html`<div class="glass rounded-2xl px-3 py-2.5 flex flex-col gap-2">
     <div class="flex items-center gap-2 flex-wrap">
       <span class=${"w-2 h-2 rounded-full " + (feed.on && !feed.err ? "bg-mint animate-pulse" : feed.err ? "bg-coral" : "bg-slate-500")}></span>
-      <span class="text-[13px] flex-1 min-w-0">${!feed.on ? "Lectura en vivo de 1xBet apagada" : feed.src === "cloud" && (feed.idle || ago > 180) ? "En vivo automático: arranca solo un rato antes de cada tanda de partidos" : feed.busy && !feed.at ? "Leyendo 1xBet…" : ago != null ? `En vivo · 1xBet + bo3.gg hace ${ago < 60 ? ago + " s" : Math.round(ago / 60) + " min"} · se actualiza solo` : "Conectando…"}</span>
+      <span class="text-[13px] flex-1 min-w-0">${!feed.on ? "Lectura en vivo de 1xBet apagada" : (feed.src === "cloud" || feed.src === "vps") && (feed.idle || ago > 180) ? "En vivo automático: arranca solo un rato antes de cada tanda de partidos" : feed.busy && !feed.at ? "Leyendo 1xBet…" : ago != null ? `En vivo · 1xBet + bo3.gg hace ${ago < 60 ? ago + " s" : Math.round(ago / 60) + " min"} · se actualiza solo` : "Conectando…"}</span>
       ${feed.on && html`<button onClick=${feed.refresh} disabled=${feed.busy} class="text-[12px] px-3 py-1 rounded-full bg-white/5 hover:bg-white/10 font-semibold">Actualizar</button>`}
       <button onClick=${feed.on ? feed.stop : feed.start} class=${"text-[12px] px-3 py-1 rounded-full font-semibold " + (feed.on ? "bg-white/5 text-slate-300" : "bg-gold-400 text-ink-950")}>${feed.on ? "Apagar" : "Leer en vivo"}</button>
       ${!relay && feed.mcp && html`<button onClick=${() => setEdit(!edit)} aria-label="Cambiar link de 1xBet" class="text-[12px] text-slate-500 hover:text-slate-300">link</button>`}
