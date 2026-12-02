@@ -1,4 +1,6 @@
+<!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Apuestas Stage 3 Singapur</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Geist+Mono:wght@500;600;700&display=swap">
@@ -383,11 +385,11 @@ function offsetFor(base, target, sv = 0) {            // shift so that, before r
   let lo = -1, hi = 1; for (let i = 0; i < 18; i++) { const m = (lo + hi) / 2; avg(m) < target ? lo = m : hi = m; }
   const d = (lo + hi) / 2; offCache.set(key, d); return d;
 }
-function futureP(L, map) {                            // next maps: the likely picks from the veto, minus the one being played
-  const f = (L.fut || []).filter(x => x.map !== map), w = f.reduce((t, x) => t + x.w, 0);
+function futureP(L, map, played = []) {               // next maps: the likely picks from the veto, minus the ones already played
+  const f = (L.fut || []).filter(x => x.map !== map && !played.includes(x.map)), w = f.reduce((t, x) => t + x.w, 0);
   return w > 0 ? f.reduce((t, x) => t + x.w * x.p, 0) / w : L.b1;
 }
-function liveCalc(L, map, mA, mB, rA, rB, ctA = 0, seq = null) {
+function liveCalc(L, map, mA, mB, rA, rB, ctA = 0, seq = null, played = []) {
   const base = L.maps[map], sv = ctA * lg(CTP[map] || 0.533), pre = (L.fut || []).find(x => x.map === map);
   const d = offsetFor(base, pre ? pre.p : mapWinFrom(0, 0, sig(base)));
   const useSeq = seq && seq.length === rA + rB && seq.reduce((t, x) => t + x, 0) === rA;
@@ -407,10 +409,20 @@ function liveCalc(L, map, mA, mB, rA, rB, ctA = 0, seq = null) {
     for (let c = 0; c < NC; c++) { const f = w * E.F[ix(rA, rB, c)]; if (!f) continue; W += f; pm += f * E.W[ix(rA, rB, c)]; pot += f * E.O[ix(rA, rB, c)]; }
   }
   pm /= W; pot /= W;
-  const f = futureP(L, map);
+  const f = futureP(L, map, played);
   const S = (x, y) => (x >= 2 ? 1 : y >= 2 ? 0 : f * S(x + 1, y) + (1 - f) * S(x, y + 1));
   const series = mA >= 2 ? 1 : mB >= 2 ? 0 : pm * S(mA + 1, mB) + (1 - pm) * S(mA, mB + 1);
   return { pm, pot, series, exact: !!useSeq };
+}
+
+function roundP(s) {                                  // chance that team A wins the round being played (approximate, to be fitted on the saved history)
+  if (!s || s.rs !== 1) return null;
+  if (!s.alA) return 0; if (!s.alB) return 1;
+  let z = 0.8 * (s.alA - s.alB);                      // each player up is worth a lot (5v4 ~ 69%, 5v3 ~ 83%)
+  if (s.alA === 5 && s.alB === 5) z += 0.9 * Math.max(-1.6, Math.min(1.6, Math.log((s.eqA + 800) / (s.eqB + 800))));   // before any kill: equipment
+  z += 0.004 * ((s.hpA / s.alA) - (s.hpB / s.alB));   // health left per player
+  if (s.bomb) z += s.sideA === 2 ? 0.9 : -0.9;        // bomb down: the T side is favoured
+  return 1 / (1 + Math.exp(-z));
 }
 
 // ---------- 1xBet reader, through the Claude app's own browser (host:claude_browser) ----------
@@ -508,6 +520,13 @@ function normFeed(j) {                               // JSON from en_vivo.py -> 
     const [mi, sw] = pairIdx(alias(e.o1), alias(e.o2)); if (mi < 0) continue;
     const v = { rA: e.r1 | 0, rB: e.r2 | 0, mA: e.m1 | 0, mB: e.m2 | 0, mapN: e.map || 1, oA: e.g1 || null, oB: e.g2 || null, known: true };
     if (sw) Object.assign(v, { rA: v.rB, rB: v.rA, mA: v.mB, mB: v.mA, oA: v.oB, oB: v.oA });
+    const x = e.x || {}, tA = sw ? x.t2 : x.t1, tB = sw ? x.t1 : x.t2;
+    v.mapn = x.mapn || null;
+    v.played = (x.pm || []).map(p => p[0]).filter(Boolean);
+    if (typeof e.seq === "string" && !e.seq.includes("?")) v.seq = [...e.seq].map(c => ((c === "A") !== sw ? 1 : 0));
+    const tot = v.rA + v.rB, cur = tA && tA.side ? (tA.side === 1 ? 1 : -1) : 0;
+    v.ctA = e.ct1 === true || e.ct1 === false ? ((e.ct1 !== sw) ? 1 : -1) : cur && tot < 12 ? cur : cur && tot < 24 ? -cur : 0;
+    if (tA && tB) v.st = { rs: x.rs, rd: x.rd, bomb: !!x.bomb, t: x.t, bt: x.bt, sideA: tA.side, alA: tA.al, alB: tB.al, hpA: tA.hp, hpB: tB.hp, moA: tA.mo, moB: tB.mo, eqA: tA.eq, eqB: tB.eq };
     live[mi] = v;
   }
   return { live, pre, eco, at: (j.at || 0) * 1000 };
@@ -610,11 +629,26 @@ function EcoPanel({ m, ec, exact }) {
   </div>`;
 }
 
+function RoundPanel({ m, st, pr, exact }) {
+  const side = a => (a ? (st.sideA === 1 ? "CT" : "T") : (st.sideA === 1 ? "T" : "CT"));
+  const dots = (n, c) => html`<span class="flex gap-1">${[0, 1, 2, 3, 4].map(i => html`<span key=${i} class="w-2.5 h-2.5 rounded-full" style=${{ background: i < n ? c : "#ffffff1a" }}></span>`)}</span>`;
+  const row = (t, a) => html`<div class="flex items-center justify-between gap-2 text-[13px]">
+    <span class="flex items-center gap-2 min-w-0"><${Logo} t=${t} size=${20} /><span class="font-semibold truncate">${t.n}</span><span class="text-[11px] px-2 py-0.5 rounded-full bg-white/5 text-slate-400">${side(a)}</span></span>
+    <span class="flex items-center gap-2 whitespace-nowrap">${dots(a ? st.alA : st.alB, t.c)}<span class="num text-slate-400 text-[12px]">${money(a ? st.eqA : st.eqB)} en mano · ${money(a ? st.moA : st.moB)}</span></span></div>`;
+  return html`<div class="rounded-2xl bg-white/[.03] border border-white/[.06] p-4 flex flex-col gap-3">
+    <div class="flex items-center justify-between"><p class="text-[11px] uppercase tracking-[.14em] text-slate-500 font-semibold">Ronda ${st.rd || ""} en juego</p>
+      <span class="text-[11px] text-slate-500">1xBet${st.bomb ? html` · <span class="text-coral font-semibold">bomba plantada${st.bt ? " " + st.bt + " s" : ""}</span>` : st.t ? " · " + st.t + " s" : ""}</span></div>
+    ${row(m.a, true)}${row(m.b, false)}
+    ${pr != null && html`<p class="text-[13px]">Esta ronda: <span class="font-semibold">${m.a.n}</span> <span class="num font-bold">${Math.round(pr * 100)}%</span> · <span class="font-semibold">${m.b.n}</span> <span class="num font-bold">${Math.round((1 - pr) * 100)}%</span> <span class="text-slate-500">(aproximado: jugadores vivos, bomba y equipo)</span></p>`}
+    ${exact && html`<p class="text-[12px] text-mint">Usando la secuencia exacta de rondas: el modelo sabe en qué estado económico está cada equipo.</p>`}
+  </div>`;
+}
+
 function Stepper({ value, set, min = 0, max = 30, big, label }) {
   return html`<div class="flex items-center gap-2">
     <${motion.button} whileTap=${{ scale: 0.9 }} aria-label=${"Restar " + label} onClick=${() => set(Math.max(min, value - 1))} class="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-lg font-bold">−</${motion.button}>
-    <span class=${"num font-bold text-center " + (big ? "text-4xl w-14" : "text-2xl w-8")}>${value}</span>
-    <${motion.button} whileTap=${{ scale: 0.9 }} aria-label=${"Sumar " + label} onClick=${() => set(Math.min(max, value + 1))} class=${"rounded-full font-bold " + (big ? "w-12 h-12 text-xl bg-gold-400 text-ink-950" : "w-9 h-9 text-lg bg-white/10 hover:bg-white/15")}>+</${motion.button}>
+    <span class=${"num font-bold text-center " + (big ? "text-4xl w-11 sm:w-14" : "text-2xl w-8")}>${value}</span>
+    <${motion.button} whileTap=${{ scale: 0.9 }} aria-label=${"Sumar " + label} onClick=${() => set(Math.min(max, value + 1))} class=${"rounded-full font-bold " + (big ? "w-10 h-10 sm:w-12 sm:h-12 text-xl bg-gold-400 text-ink-950" : "w-9 h-9 text-lg bg-white/10 hover:bg-white/15")}>+</${motion.button}>
   </div>`;
 }
 
@@ -628,18 +662,26 @@ function liveAdvice(m, r, oA, oB) {
 
 function LiveSheet({ mi, onClose, feed }) {
   const m = M[mi], L = LIVE[mi], fv = feed.live[mi], ec = feed.eco && feed.eco[mi];
-  const ecMap = ec && L.maps[ec.map] !== undefined ? ec.map : null;
+  const ecMap = fv && fv.mapn && L.maps[fv.mapn] !== undefined ? fv.mapn : ec && L.maps[ec.map] !== undefined ? ec.map : null;
+  const autoCt = fv && fv.ctA ? fv.ctA : ec ? ec.ctA : 0;
   const [auto, setAuto] = useState(!!fv);
   const [map, setMap] = useState(ecMap || L.order[Math.min(L.order.length - 1, fv ? fv.mapN - 1 : 0)]);
-  const [ct, setCt] = useState(ec ? ec.ctA : 0);
-  useEffect(() => { if (auto && ecMap) { setMap(ecMap); setCt(ec.ctA); } }, [auto, ecMap, ec && ec.ctA]);
+  const [ct, setCt] = useState(autoCt);
+  useEffect(() => { if (auto && ecMap) { setMap(ecMap); setCt(autoCt); } }, [auto, ecMap, autoCt]);
   const [mA, setMA] = useState(fv ? fv.mA : 0), [mB, setMB] = useState(fv ? fv.mB : 0), [rA, setRA] = useState(fv ? fv.rA : 0), [rB, setRB] = useState(fv ? fv.rB : 0);
   const [odd, setOdd] = useState(""), [side, setSide] = useState(0);
   useEffect(() => { if (auto && fv) { setRA(fv.rA); setRB(fv.rB); setMA(fv.mA); setMB(fv.mB); } }, [auto, fv && fv.rA, fv && fv.rB, fv && fv.mA, fv && fv.mB]);
   useEffect(() => { const k = e => e.key === "Escape" && onClose(); addEventListener("keydown", k); return () => removeEventListener("keydown", k); }, []);
   const manual = f => v => { setAuto(false); f(v); };
-  const seq = auto && ec && ec.map === map ? ec.seq : null;
-  const r = liveCalc(L, map, mA, mB, rA, rB, ct, seq), r0 = liveCalc(L, map, mA, mB, 0, 0, ct);
+  const seq = auto && fv && fv.seq && (!fv.mapn || fv.mapn === map) ? fv.seq : auto && ec && ec.map === map ? ec.seq : null;
+  const played = auto && fv ? fv.played || [] : [];
+  const r = liveCalc(L, map, mA, mB, rA, rB, ct, seq, played), r0 = liveCalc(L, map, mA, mB, 0, 0, ct, null, played);
+  const st = auto && fv ? fv.st : null, pr = roundP(st);
+  if (pr != null && rA < 13 && rB < 13) {             // round in play: average the two ways it can end
+    const sq = s => (r.exact && seq ? [...seq, s] : null);
+    const ra = liveCalc(L, map, mA, mB, rA + 1, rB, ct, sq(1), played), rb = liveCalc(L, map, mA, mB, rA, rB + 1, ct, sq(0), played);
+    r.series = pr * ra.series + (1 - pr) * rb.series; r.pm = pr * ra.pm + (1 - pr) * rb.pm; r.round = pr;
+  }
   const sA = r.series * 100, trail = rA < rB ? m.a : rB < rA ? m.b : null;
   const trailWin = trail === m.a ? r.pm : 1 - r.pm, trailBase = trail === m.a ? r0.pm : 1 - r0.pm;
   const adv = fv ? liveAdvice(m, r, fv.oA, fv.oB) : null;
@@ -674,6 +716,7 @@ function LiveSheet({ mi, onClose, feed }) {
         ${adv.ev > 0.05 ? html`<p class="mt-1.5 font-semibold text-mint">Conviene: gana ${adv.t.n} @${adv.o.toFixed(2)}</p><p class="text-[13px] text-slate-400">Sale ${Math.round(adv.p * 100)} de cada 100 y paga como si saliera ${Math.round(100 / adv.o)}. Ventaja +${Math.round(adv.ev * 100)}%.</p>`
           : html`<p class="mt-1.5 font-semibold">Ahora no hay valor</p><p class="text-[13px] text-slate-400">La casa ve a ${m.a.n} con ${Math.round(adv.ka * 100)}% y nosotros con ${Math.round(r.series * 100)}%. Esperá a que cambie el marcador.</p>`}
       </div>`}
+      ${st && html`<${RoundPanel} m=${m} st=${st} pr=${pr} exact=${r.exact} />`}
       ${ec && ec.rounds.length ? html`<${EcoPanel} m=${m} ec=${ec} exact=${r.exact} />` : ""}
       <div class="rounded-2xl bg-white/[.03] border border-white/[.06] p-4 flex flex-col gap-4">
         <div class="flex gap-1.5 overflow-x-auto -mx-1 px-1 pb-1">${L.order.map(x => html`<button key=${x} onClick=${() => setMap(x)} class=${"shrink-0 text-[12px] px-3 py-1.5 rounded-full font-semibold transition " + (map === x ? "bg-white text-ink-950" : "bg-white/5 text-slate-300 hover:bg-white/10")}>${x}</button>`)}</div>
@@ -751,7 +794,7 @@ function LiveStrip({ onOpen, feed }) {
         ${lv ? html`<span class="num text-[13px] font-bold">${lv.rA}-${lv.rB}</span>` : ""}
         <img src=${LOGO[m.b.l]} alt="" class="w-6 h-6 object-contain" />
         <span class="flex flex-col items-start leading-tight">
-          <span class=${"text-[12px] font-semibold whitespace-nowrap " + (s.k === "live" ? "text-coral" : s.k === "done" ? "text-slate-500" : "text-slate-300")}>${lv ? `Mapa ${lv.mapN}` : s.t}</span>
+          <span class=${"text-[12px] font-semibold whitespace-nowrap " + (s.k === "live" ? "text-coral" : s.k === "done" ? "text-slate-500" : "text-slate-300")}>${lv ? `Mapa ${lv.mapN}${lv.mapn ? " · " + lv.mapn : ""}` : s.t}</span>
           ${(lv && lv.oA) || pr ? html`<span class="num text-[11px] text-slate-400 whitespace-nowrap">x${(lv && lv.oA ? lv.oA : pr.oA).toFixed(2)} · x${(lv && lv.oB ? lv.oB : pr.oB).toFixed(2)}</span>` : ""}
         </span>
       </${motion.button}>`; })}</div>

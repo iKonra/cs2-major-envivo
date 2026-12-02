@@ -6,6 +6,7 @@ y lo publica en un canal de ntfy.sh que la página escucha. Corre en GitHub Acti
   python relay.py --siempre       # 24/7 (VPS): cada 8 s si hay partidos en vivo o por empezar, cada 2 min si no
 """
 import argparse, json, os, socket, sqlite3, sys, threading, time, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 socket.setdefaulttimeout(20)
 
@@ -87,21 +88,33 @@ def track(item):
     item["ct1"] = t["ct1"]
 
 
+CACHE = {}                                        # slow-changing sources are read less often: {name: (time, value)}
+
+
+def cached(name, secs, fn):
+    t, v = CACHE.get(name, (0, None))
+    if time.time() - t > secs or v is None:
+        v = fn(); CACHE[name] = (time.time(), v)
+    return v
+
+
 def read_1xbet(out):
-    live = get(f"{XB}/LiveFeed/Get1x2_VZip?sports=40&count=200&lng=es&mode=4&country=14&getEmpty=true").get("Value") or []
-    for e in live:
-        if not (e.get("LI") == CHAMP or "PGL Major" in (e.get("L") or "")) or not e.get("O1") or not e.get("O2"):
-            continue
+    live = get(f"{XB}/LiveFeed/Get1x2_VZip?sports=40&champs={CHAMP}&count=20&lng=es&mode=4&country=14&getEmpty=true").get("Value") or []
+    if not live:                                  # nothing under the Major's id (e.g. playoffs listed under another id): look at all esports
+        live = get(f"{XB}/LiveFeed/Get1x2_VZip?sports=40&count=200&lng=es&mode=4&country=14&getEmpty=true").get("Value") or []
+    evs = [e for e in live if (e.get("LI") == CHAMP or "PGL Major" in (e.get("L") or "")) and e.get("O1") and e.get("O2")]
+    with ThreadPoolExecutor(max_workers=4) as ex:       # one extra request per live match (round state): in parallel
+        states = list(ex.map(live_state, evs))
+    for e, x in zip(evs, states):
         sc = e.get("SC") or {}; fs = sc.get("FS") or {}; cur = sc.get("CP") or 1
         rd = {p.get("Key"): p.get("Value") or {} for p in sc.get("PS") or []}.get(cur, {})
         g1, g2 = odds(e)
         item = {"o1": e["O1"], "o2": e["O2"], "map": cur, "m1": fs.get("S1", 0), "m2": fs.get("S2", 0),
                 "r1": rd.get("S1", 0), "r2": rd.get("S2", 0), "g1": g1, "g2": g2}
-        x = live_state(e)
         if x: item["x"] = x
         track(item)
         out["live"].append(item)
-    pre = get(f"{XB}/LineFeed/Get1x2_VZip?sports=40&champs={CHAMP}&count=50&lng=es&mode=4&country=14&getEmpty=true").get("Value") or []
+    pre = cached("pre", 60, lambda: get(f"{XB}/LineFeed/Get1x2_VZip?sports=40&champs={CHAMP}&count=50&lng=es&mode=4&country=14&getEmpty=true").get("Value") or [])
     for e in pre:
         g1, g2 = odds(e)
         if e.get("O1") and e.get("O2") and g1 and g2:
@@ -109,6 +122,10 @@ def read_1xbet(out):
 
 
 def read_bo3(out):
+    out["eco"].extend(cached("bo3", 30, lambda: read_bo3_now({"eco": []})["eco"]))
+
+
+def read_bo3_now(out):
     """Current tier-S matches: map name, and for the map being played every round with winner, side and economy."""
     ms = get(f"{BO3}/matches?page%5Blimit%5D=20&filter%5Bmatches.status%5D%5Bin%5D=current&filter%5Bmatches.tier%5D%5Bin%5D=s&with=teams").get("results") or []
     for m in ms:
@@ -129,15 +146,20 @@ def read_bo3(out):
                                        "e": {k: [v.get("team_side"), v.get("equipment_value"), v.get("economy_level"), v.get("money_save"), v.get("loss_bonus_streak")] for k, v in tc.items()}})
             item["rounds"] = item["rounds"][-30:]
         out["eco"].append(item)
+    return out
 
 
 def read():
     out = {"at": time.time(), "live": [], "pre": [], "eco": [], "error": None}
-    for f in (read_1xbet, read_bo3):
+
+    def run(f):
         try:
-            f(out)
+            f(out); return None
         except Exception as ex:
-            out["error"] = (out["error"] + " | " if out["error"] else "") + f"{f.__name__}: {type(ex).__name__}: {ex}"
+            return f"{f.__name__}: {type(ex).__name__}: {ex}"
+    with ThreadPoolExecutor(max_workers=2) as ex:     # 1xBet and bo3.gg at the same time
+        errs = [e for e in ex.map(run, (read_1xbet, read_bo3)) if e]
+    out["error"] = " | ".join(errs) or None
     return out
 
 
