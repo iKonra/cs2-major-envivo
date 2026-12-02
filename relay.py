@@ -123,6 +123,21 @@ def read_1xbet(out):
 
 def read_bo3(out):
     out["eco"].extend(cached("bo3", 30, lambda: read_bo3_now({"eco": []})["eco"]))
+    try:
+        out["sched"] = cached("sched", 300, read_sched)
+    except Exception:
+        pass
+
+
+def read_sched():
+    """Start times of the next tier-S matches from bo3.gg (it follows delays; 1xBet sometimes drops a delayed match)."""
+    ms = get(f"{BO3}/matches?page%5Blimit%5D=12&filter%5Bmatches.status%5D%5Bin%5D=upcoming&filter%5Bmatches.tier%5D%5Bin%5D=s&with=teams&sort=start_date").get("results") or []
+    out = []
+    for m in ms:
+        t1 = ((m.get("team1") or {}).get("name")) or ""; t2 = ((m.get("team2") or {}).get("name")) or ""
+        if t1 and t2 and m.get("start_date"):
+            out.append({"t1": t1, "t2": t2, "s": m["start_date"]})
+    return out
 
 
 def read_bo3_now(out):
@@ -150,7 +165,7 @@ def read_bo3_now(out):
 
 
 def read():
-    out = {"at": time.time(), "live": [], "pre": [], "eco": [], "error": None}
+    out = {"at": time.time(), "live": [], "pre": [], "eco": [], "sched": [], "error": None}
 
     def run(f):
         try:

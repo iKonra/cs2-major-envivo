@@ -282,9 +282,12 @@ const START = M.map(m => new Date(`2026-12-02T${m.h}:00-03:00`).getTime());
 const LIVE_MS = 3 * 3600e3;
 function statusOf(i, now, feed) {
   if (feed && feed.live[i]) return { k: "live", t: "En vivo" };
-  const s = START[i];
+  const pr = feed && feed.pre[i], sc = feed && feed.sched && feed.sched[i];
+  const s = pr && pr.s ? pr.s * 1000 : sc ? sc : START[i];   // 1xBet / bo3.gg follow delays; START is the original schedule
   if (now < s) { const mn = Math.round((s - now) / 60000); return { k: "soon", t: mn >= 60 ? `en ${Math.floor(mn / 60)} h ${mn % 60} min` : `en ${mn} min` }; }
-  if (now < s + LIVE_MS) return { k: "live", t: "En vivo" };
+  if (pr || sc) return { k: "soon", t: "Por empezar" };   // still listed as upcoming: it was delayed
+  const fresh = feed && feed.on && feed.at && now - feed.at < 180000;
+  if (!fresh && now < s + LIVE_MS) return { k: "live", t: "En vivo" };
   return { k: "done", t: "Terminado" };
 }
 function useNow() { const [n, setN] = useState(Date.now()); useEffect(() => { const t = setInterval(() => setN(Date.now()), 15000); return () => clearInterval(t); }, []); return n; }
@@ -505,7 +508,7 @@ function normFeed(j) {                               // JSON from en_vivo.py -> 
   const live = {}, pre = {};
   for (const e of j.pre || []) {
     const [mi, sw] = pairIdx(alias(e.o1), alias(e.o2)); if (mi < 0) continue;
-    pre[mi] = sw ? { oA: e.g2, oB: e.g1 } : { oA: e.g1, oB: e.g2 };
+    pre[mi] = sw ? { oA: e.g2, oB: e.g1, s: e.s || null } : { oA: e.g1, oB: e.g2, s: e.s || null };
   }
   const eco = {};
   for (const e of j.eco || []) {
@@ -529,7 +532,9 @@ function normFeed(j) {                               // JSON from en_vivo.py -> 
     if (tA && tB) v.st = { rs: x.rs, rd: x.rd, bomb: !!x.bomb, t: x.t, bt: x.bt, sideA: tA.side, alA: tA.al, alB: tB.al, hpA: tA.hp, hpB: tB.hp, moA: tA.mo, moB: tB.mo, eqA: tA.eq, eqB: tB.eq };
     live[mi] = v;
   }
-  return { live, pre, eco, at: (j.at || 0) * 1000 };
+  const sched = {};
+  for (const e of j.sched || []) { const [mi] = pairIdx(alias(e.t1), alias(e.t2)); const t = Date.parse(e.s); if (mi >= 0 && t) sched[mi] = t; }
+  return { live, pre, eco, sched, at: (j.at || 0) * 1000 };
 }
 async function fetchRelay() {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
@@ -542,7 +547,7 @@ function useFeed() {
   const mcpRef = useRef(null), track = useRef({}), src = useRef(null), stream = useRef(null);
   const applyRelay = (j, from = "relay") => {
     const p = normFeed(j);
-    setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: { ...s.pre, ...p.pre }, eco: p.eco, at: from === "cloud" || from === "vps" ? p.at : Date.now(), idle: !!j.idle,
+    setSt(s => from === "cloud" && s.src === "cloud" && p.at && s.at && p.at < s.at ? s : ({ ...s, on: true, busy: false, src: from, live: p.live, pre: p.pre, eco: p.eco, sched: p.sched, at: from === "cloud" || from === "vps" ? p.at : Date.now(), idle: !!j.idle,
       err: j.error ? "El lector está abierto pero 1xBet no respondió. Si cambió de dominio, abrilo con --dominio." : null }));
   };
   useEffect(() => {                                  // auto-start: if the local reader is running, go live with no clicks
