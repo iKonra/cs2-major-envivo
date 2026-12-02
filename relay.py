@@ -14,7 +14,9 @@ XB = "https://" + os.environ.get("XBET_DOMAIN", "1xlite-05462.com") + "/service-
 BO3 = "https://api.bo3.gg/api/v1"
 CHAMP = 3119415                                   # CS 2. PGL Major Singapore en 1xBet
 TOPIC = os.environ.get("NTFY_TOPIC", "cs2major-ad60f8d56c7696d8")
-EVERY = 8                                         # segundos entre lecturas
+OUT = os.environ.get("OUT_FILE")                  # VPS: file nginx serves to the page (no message limits)
+EVERY = 5 if OUT else 8                           # segundos entre lecturas
+NTFY_EVERY = 60 if OUT else 20                    # ntfy.sh allows ~250 messages/day free: with OUT_FILE it is only a slow backup
 
 
 def get(url, timeout=15):
@@ -89,6 +91,13 @@ def push(data):
     return len(body)
 
 
+def write_file(data):
+    tmp = OUT + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp, OUT)                          # atomic: the page never reads half a file
+
+
 def active(d, now):
     """Live Major match, a tier-S game on bo3.gg, or a Major match starting within 40 min / started under 4 h ago."""
     if d["live"] or d["eco"]: return True
@@ -103,7 +112,7 @@ if __name__ == "__main__":
     if a.once:
         print(json.dumps(read(), ensure_ascii=False)[:3000]); sys.exit()
     end = float("inf") if a.siempre else time.time() + a.minutes * 60
-    last, last_push, was = None, 0, None
+    last, last_push, was, ntfy_pause = None, 0, None, 0
     alive = [time.time()]                          # watchdog: if a loop hangs (stuck connection) or pushes keep failing, restart
 
     def watchdog():
@@ -117,17 +126,27 @@ if __name__ == "__main__":
     while time.time() < end:
         t0 = time.time()
         d = read(); on = active(d, t0)
-        if on != was: print(time.strftime("%Y-%m-%d %H:%M:%S"), "MODO", "EN VIVO (cada 8 s)" if on else "ESPERA (cada 2 min)", flush=True); was = on
+        if on != was: print(time.strftime("%Y-%m-%d %H:%M:%S"), "MODO", f"EN VIVO (cada {EVERY} s)" if on else "ESPERA (cada 2 min)", flush=True); was = on
         key = json.dumps({k: d[k] for k in ("live", "pre", "eco")}, sort_keys=True)
-        beat = 20 if on else 600                         # heartbeat: 20 s live, 10 min idle
-        if key != last or t0 - last_push > beat:
+        if OUT:
             try:
-                n = push(d); last, last_push = key, time.time(); alive[0] = last_push
+                write_file(d); alive[0] = time.time()
+            except Exception as ex:
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "error escribiendo", OUT, ex, flush=True)
+        beat = max(NTFY_EVERY, 20) if on else 600       # ntfy heartbeat
+        due = (key != last and t0 - last_push >= NTFY_EVERY) or t0 - last_push > beat
+        if due and t0 >= ntfy_pause:
+            try:
+                n = push(d); last, last_push = key, time.time()
+                if not OUT: alive[0] = last_push
                 print(time.strftime("%Y-%m-%d %H:%M:%S"), f'push {n}B live={len(d["live"])} eco={len(d["eco"])} err={d["error"]}', flush=True)
             except urllib.error.HTTPError as ex:
-                print(time.strftime("%Y-%m-%d %H:%M:%S"), "push error HTTP", ex.code, ex.read()[:200], flush=True)
+                if ex.code == 429:                 # daily quota used up: stop asking for a while (hammering extends the block)
+                    ntfy_pause = time.time() + 1800
+                    if not OUT: alive[0] = time.time()
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "ntfy HTTP", ex.code, "- pausa 30 min" if ex.code == 429 else "", flush=True)
             except Exception as ex:
                 print(time.strftime("%Y-%m-%d %H:%M:%S"), "push error", ex, flush=True)
-        elif key == last:
-            alive[0] = time.time()                 # nothing new to send is fine
+        elif not OUT and (key == last or t0 < ntfy_pause):
+            alive[0] = time.time()                 # nothing new to send (or pausing on purpose) is fine
         time.sleep(max(1, (EVERY if on else 120) - (time.time() - t0)))
