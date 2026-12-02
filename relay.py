@@ -5,7 +5,9 @@ y lo publica en un canal de ntfy.sh que la página escucha. Corre en GitHub Acti
   python relay.py --once          # una lectura, la imprime y sale
   python relay.py --siempre       # 24/7 (VPS): cada 8 s si hay partidos en vivo o por empezar, cada 2 min si no
 """
-import argparse, json, os, sys, time, urllib.request
+import argparse, json, os, socket, sys, threading, time, urllib.error, urllib.request
+
+socket.setdefaulttimeout(20)
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 XB = "https://" + os.environ.get("XBET_DOMAIN", "1xlite-05462.com") + "/service-api"
@@ -102,6 +104,15 @@ if __name__ == "__main__":
         print(json.dumps(read(), ensure_ascii=False)[:3000]); sys.exit()
     end = float("inf") if a.siempre else time.time() + a.minutes * 60
     last, last_push, was = None, 0, None
+    alive = [time.time()]                          # watchdog: if a loop hangs (stuck connection) or pushes keep failing, restart
+
+    def watchdog():
+        while True:
+            time.sleep(15)
+            if time.time() - alive[0] > (150 if was else 420):   # live loops every 8 s, idle every 2 min
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "TRABADO hace", int(time.time() - alive[0]), "s: reinicio", flush=True)
+                os._exit(1)                        # systemd (Restart=always) or the .bat loop starts it again
+    threading.Thread(target=watchdog, daemon=True).start()
     print(f"robot en vivo -> https://ntfy.sh/{TOPIC} ({'24/7' if a.siempre else f'{a.minutes:.0f} min'})", flush=True)
     while time.time() < end:
         t0 = time.time()
@@ -111,8 +122,12 @@ if __name__ == "__main__":
         beat = 20 if on else 600                         # heartbeat: 20 s live, 10 min idle
         if key != last or t0 - last_push > beat:
             try:
-                n = push(d); last, last_push = key, time.time()
+                n = push(d); last, last_push = key, time.time(); alive[0] = last_push
                 print(time.strftime("%Y-%m-%d %H:%M:%S"), f'push {n}B live={len(d["live"])} eco={len(d["eco"])} err={d["error"]}', flush=True)
+            except urllib.error.HTTPError as ex:
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "push error HTTP", ex.code, ex.read()[:200], flush=True)
             except Exception as ex:
-                print("push error", ex, flush=True)
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "push error", ex, flush=True)
+        elif key == last:
+            alive[0] = time.time()                 # nothing new to send is fine
         time.sleep(max(1, (EVERY if on else 120) - (time.time() - t0)))
